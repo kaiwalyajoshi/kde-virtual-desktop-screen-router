@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Bug (Discussions)
+    url: https://github.com/kaiwalyajoshi/kde-virtual-desktop-screen-router/discussions/categories/bug-reports
+    about: Please start a discussion first — confirmed bugs will be promoted to an Issue.
+  - name: Feature Request / Idea (Discussions)
+    url: https://github.com/kaiwalyajoshi/kde-virtual-desktop-screen-router/discussions/categories/ideas
+    about: Propose features or discuss workflows before an Issue is created.
+  - name: Ask a Question (Q&A)
+    url: https://github.com/kaiwalyajoshi/kde-virtual-desktop-screen-router/discussions/categories/q-a
+    about: Need help with installation, monitor routing, or tiling script compatibility?
