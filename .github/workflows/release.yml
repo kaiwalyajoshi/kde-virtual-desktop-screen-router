@@ -1,0 +1,51 @@
+name: Release KWin Script
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Ensure packaging tools are installed
+        run: |
+          if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zip unzip
+          fi
+
+      - name: Verify tag matches metadata.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          META_VER="$(/usr/bin/python3 -c 'import json; print(json.load(open("metadata.json"))["KPlugin"]["Version"])')"
+          if [ "$TAG_VER" != "$META_VER" ]; then
+            echo "Error: tag version ($TAG_VER) does not match metadata.json version ($META_VER)" >&2
+            exit 1
+          fi
+
+      - name: Run test suite
+        run: ./tests/run.sh
+
+      - name: Build .kwinscript package
+        run: ./package.sh
+
+      - name: Create GitHub Release and upload .kwinscript
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*.kwinscript

@@ -1,0 +1,10 @@
+# Packaged build artifacts (attached to GitHub Releases via CI)
+dist/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Local reference checkouts & scratch notes
+third-party/
