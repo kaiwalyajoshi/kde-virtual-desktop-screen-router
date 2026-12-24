@@ -12,9 +12,10 @@
         "Id": "kde-virtual-desktop-screen-router",
         "License": "MIT",
         "Name": "Virtual Desktop Screen Router",
-        "Version": "1.0.0",
+        "Version": "1.0.1",
         "Website": "https://github.com/kaiwalyajoshi/kde-virtual-desktop-screen-router"
     },
     "X-Plasma-API": "javascript",
-    "X-Plasma-MainScript": "code/main.js"
+    "X-Plasma-MainScript": "code/main.js",
+    "X-KDE-ConfigModule": "kwin/effects/configs/kcm_kwin4_genericscripted"
 }

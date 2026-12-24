@@ -19,7 +19,7 @@ rm -f "$ARCHIVE"
 
 (
     cd "$SCRIPT_DIR"
-    zip -r "$ARCHIVE" metadata.json contents/ -x "*.DS_Store"
+    zip -r "$ARCHIVE" metadata.json contents/ -x "*.DS_Store" "*__pycache__*" "*.pyc"
 )
 
 echo "Created KDE Store package: $ARCHIVE"

@@ -10,6 +10,79 @@
 
 const MAX_SHORTCUT_DESKTOPS = 9;
 
+let config = {
+    desktopScreenMap: {},
+    clearTileOnMove: true,
+    showOsd: false
+};
+
+function parseDesktopScreenMap(raw) {
+    const map = {};
+    if (!raw || typeof raw !== "string") {
+        return map;
+    }
+    const entries = raw.split(",");
+    for (let i = 0; i < entries.length; i++) {
+        const pair = entries[i].trim();
+        if (!pair) {
+            continue;
+        }
+        const eq = pair.indexOf("=");
+        if (eq === -1) {
+            continue;
+        }
+        const desktopNum = parseInt(pair.slice(0, eq).trim(), 10);
+        const screenName = pair.slice(eq + 1).trim();
+        if (desktopNum >= 1 && screenName) {
+            map[desktopNum] = screenName;
+        }
+    }
+    return map;
+}
+
+function loadConfig() {
+    if (typeof readConfig !== "function") {
+        return;
+    }
+    config = {
+        desktopScreenMap: parseDesktopScreenMap(readConfig("desktopScreenMap", "")),
+        clearTileOnMove: Boolean(readConfig("clearTileOnMove", true)),
+        showOsd: Boolean(readConfig("showOsd", false))
+    };
+}
+
+function isPerOutputDesktopsEnabled() {
+    if (typeof options !== "undefined" && typeof options.perOutputVirtualDesktops === "boolean") {
+        return options.perOutputVirtualDesktops;
+    }
+    if (typeof workspace !== "undefined" && typeof workspace.perOutputVirtualDesktops === "boolean") {
+        return workspace.perOutputVirtualDesktops;
+    }
+    // If KWin JS does not expose the boolean directly, rely on the GUI/installer check
+    return true;
+}
+
+function showOsdText(message, force) {
+    if (!force && (!config.showOsd || typeof callDBus !== "function")) {
+        return;
+    }
+    if (typeof callDBus !== "function") {
+        return;
+    }
+    try {
+        callDBus(
+            "org.kde.plasmashell",
+            "/org/kde/osdService",
+            "org.kde.osdService",
+            "showText",
+            "preferences-desktop-virtual",
+            message
+        );
+    } catch (err) {
+        // Ignore OSD errors if plasmashell service is unavailable
+    }
+}
+
 function getSortedScreens() {
     const screens = Array.from(workspace.screens);
     screens.sort(function (a, b) {
@@ -37,13 +110,32 @@ function resolveTarget(desktopNumber) {
         return null;
     }
 
+    let targetScreen = null;
+    const mappedName = config.desktopScreenMap[desktopNumber];
+    if (mappedName) {
+        for (let i = 0; i < screens.length; i++) {
+            if (screens[i].name === mappedName) {
+                targetScreen = screens[i];
+                break;
+            }
+        }
+    }
+
+    if (!targetScreen) {
+        targetScreen = screens[index % screens.length];
+    }
+
     return {
         desktop: desktops[index],
-        screen: screens[index % screens.length]
+        screen: targetScreen
     };
 }
 
 function switchDesktopOnScreen(desktop, screen) {
+    if (typeof workspace.setCurrentDesktopForScreen === "function") {
+        workspace.setCurrentDesktopForScreen(desktop, screen);
+        return;
+    }
     if (typeof workspace.setCurrentDesktop === "function") {
         try {
             workspace.setCurrentDesktop(desktop, screen);
@@ -119,6 +211,11 @@ function isMovableWindow(win) {
 }
 
 function focusDesktop(desktopNumber) {
+    if (!isPerOutputDesktopsEnabled()) {
+        showOsdText("Enable 'Switch desktops independently for each screen' in Virtual Desktops", true);
+        return;
+    }
+
     const target = resolveTarget(desktopNumber);
     if (!target) {
         return;
@@ -126,9 +223,15 @@ function focusDesktop(desktopNumber) {
 
     switchDesktopOnScreen(target.desktop, target.screen);
     focusTopWindowOn(target.desktop, target.screen);
+    showOsdText("Desktop " + desktopNumber + " \u2192 " + (target.screen.name || "Screen"));
 }
 
 function moveActiveWindowToDesktop(desktopNumber) {
+    if (!isPerOutputDesktopsEnabled()) {
+        showOsdText("Enable 'Switch desktops independently for each screen' in Virtual Desktops", true);
+        return;
+    }
+
     const win = workspace.activeWindow;
     if (!isMovableWindow(win)) {
         return;
@@ -141,7 +244,7 @@ function moveActiveWindowToDesktop(desktopNumber) {
 
     // Clear any native tile before moving across monitors to avoid geometry
     // conflicts with Plasma's tiling engine or auto-tilers like Stacklet.
-    if (win.tile !== null && win.tile !== undefined) {
+    if (config.clearTileOnMove && win.tile !== null && win.tile !== undefined) {
         win.tile = null;
     }
 
@@ -153,6 +256,12 @@ function moveActiveWindowToDesktop(desktopNumber) {
 
     switchDesktopOnScreen(target.desktop, target.screen);
     workspace.activeWindow = win;
+    showOsdText("Moved to Desktop " + desktopNumber + " (" + (target.screen.name || "Screen") + ")");
+}
+
+loadConfig();
+if (typeof options !== "undefined" && options.configChanged && typeof options.configChanged.connect === "function") {
+    options.configChanged.connect(loadConfig);
 }
 
 for (let n = 1; n <= MAX_SHORTCUT_DESKTOPS; n++) {

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<kcfg xmlns="http://www.kde.org/standards/kcfg/1.0"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="http://www.kde.org/standards/kcfg/1.0 http://www.kde.org/standards/kcfg/1.0/kcfg.xsd">
+  <kcfgfile name=""/>
+  <group name="">
+    <entry name="desktopScreenMap" type="String">
+      <label>Per-desktop monitor assignment, e.g. 1=eDP-1,2=HDMI-A-1,3=DP-1 (empty = auto left-to-right round-robin)</label>
+      <default></default>
+    </entry>
+    <entry name="clearTileOnMove" type="Bool">
+      <label>Clear native tile before moving a window to another monitor (recommended for Stacklet)</label>
+      <default>true</default>
+    </entry>
+    <entry name="showOsd" type="Bool">
+      <label>Show on-screen popup feedback when switching or moving desktops</label>
+      <default>false</default>
+    </entry>
+  </group>
+</kcfg>

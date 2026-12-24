@@ -1,0 +1,1328 @@
+#!/usr/bin/python3
+"""Virtual Desktop Screen Router GUI Manager (PySide6 / Qt6).
+
+Provides an interactive, Stacklet-style tabbed configuration window for:
+  1. Viewing connected monitors and their physical left-to-right arrangement.
+  2. Creating/renaming/removing KDE virtual desktops and associating them with monitors.
+  3. Customizing Jump/Move keyboard shortcuts and checking for conflicts against
+     KWin, Stacklet, and all other entries in ~/.config/kglobalshortcutsrc.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPT_ID = "kde-virtual-desktop-screen-router"
+CONFIG_GROUP = f"Script-{SCRIPT_ID}"
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / SCRIPT_ID
+BACKUPS_DIR = STATE_DIR / "backups"
+LATEST_LINK = BACKUPS_DIR / "latest"
+SHORTCUTS_FILE = Path.home() / ".config" / "kglobalshortcutsrc"
+
+SHIFT_DIGIT_MAP = {
+    "1": "!", "2": "@", "3": "#", "4": "$", "5": "%",
+    "6": "^", "7": "&", "8": "*", "9": "(", "0": ")",
+}
+SYMBOL_TO_DIGIT = {v: k for k, v in SHIFT_DIGIT_MAP.items()}
+
+
+def run_cmd(args: list[str]) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, check=False)
+        return proc.returncode, proc.stdout, proc.stderr
+    except FileNotFoundError:
+        return 127, "", f"Command not found: {args[0]}"
+
+
+def kread(file_name: str, group: str, key: str, default: str = "") -> str:
+    rc, out, _ = run_cmd([
+        "kreadconfig6", "--file", file_name, "--group", group, "--key", key, "--default", default
+    ])
+    return out.strip() if rc == 0 else default
+
+
+def kwrite(file_name: str, group: str, key: str, value: str | None) -> bool:
+    cmd = ["kwriteconfig6", "--file", file_name]
+    # Support KDE nested groups like "services][org.kde.krunner.desktop"
+    for g in group.split("]["):
+        cmd.extend(["--group", g])
+    cmd.extend(["--key", key])
+    if value is None:
+        cmd.append("--delete")
+    else:
+        cmd.append(value)
+    rc, _, _ = run_cmd(cmd)
+    return rc == 0
+
+
+def reconfigure_kwin() -> None:
+    rc, _, _ = run_cmd([
+        "busctl", "--user", "call", "org.kde.KWin", "/KWin", "org.kde.KWin", "reconfigure"
+    ])
+    if rc != 0:
+        for tool in ("qdbus6", "qdbus"):
+            rc, _, _ = run_cmd([tool, "org.kde.KWin", "/KWin", "reconfigure"])
+            if rc == 0:
+                break
+
+
+def is_per_output_desktops_enabled() -> bool:
+    """Return True if KWin's 'Switch desktops independently for each screen' is enabled."""
+    desk_val = kread("kwinrc", "Desktops", "PerOutputVirtualDesktops", "")
+    win_val = kread("kwinrc", "Windows", "PerOutputVirtualDesktops", "")
+    # If explicitly set in either [Desktops] or [Windows], honor [Desktops] first
+    raw = desk_val if desk_val else win_val
+    return raw.lower() in ("true", "1", "yes", "on")
+
+
+def set_per_output_desktops_enabled(enabled: bool) -> None:
+    val = "true" if enabled else "false"
+    kwrite("kwinrc", "Desktops", "PerOutputVirtualDesktops", val)
+    kwrite("kwinrc", "Windows", "PerOutputVirtualDesktops", val)
+
+
+def is_script_enabled() -> bool:
+    raw = kread("kwinrc", "Plugins", f"{SCRIPT_ID}Enabled", "false")
+    return raw.lower() in ("true", "1", "yes", "on")
+
+
+def set_script_enabled(enabled: bool) -> None:
+    kwrite("kwinrc", "Plugins", f"{SCRIPT_ID}Enabled", "true" if enabled else "false")
+
+
+def list_snapshots() -> list[dict[str, Any]]:
+    """List timestamped snapshots in BACKUPS_DIR newest-first."""
+    if not BACKUPS_DIR.exists():
+        return []
+    latest_id = ""
+    if LATEST_LINK.is_symlink():
+        try:
+            latest_id = os.readlink(LATEST_LINK)
+        except OSError:
+            latest_id = ""
+    snapshots: list[dict[str, Any]] = []
+    for entry in sorted(BACKUPS_DIR.iterdir(), key=lambda p: p.name, reverse=True):
+        if entry.name == "latest" or not entry.is_dir():
+            continue
+        manifest: dict[str, Any] = {}
+        manifest_path = entry / "manifest.json"
+        if manifest_path.exists():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                manifest = {}
+        snapshots.append({
+            "id": entry.name,
+            "path": entry,
+            "is_latest": entry.name == latest_id,
+            "created_at": manifest.get("created_at", entry.name),
+            "reason": manifest.get("reason", "unknown"),
+            "desktop_count": manifest.get("desktop_count", "?"),
+            "rows": manifest.get("rows", "?"),
+        })
+    return snapshots
+
+
+def create_snapshot(reason: str = "gui") -> Path:
+    """Create a timestamped snapshot matching install.sh's exact format."""
+    BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
+    base_id = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    snap_id = base_id
+    snap_dir = BACKUPS_DIR / snap_id
+    suffix = 1
+    while snap_dir.exists():
+        snap_id = f"{base_id}-{suffix}"
+        snap_dir = BACKUPS_DIR / snap_id
+        suffix += 1
+    snap_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Conflicting KWin shortcuts
+    lines = []
+    for n in range(1, 10):
+        for key in (f"Switch to Desktop {n}", f"Window to Desktop {n}"):
+            val = kread("kglobalshortcutsrc", "kwin", key, "")
+            lines.append(f"{key}\t{val}\n")
+    (snap_dir / "kglobalshortcutsrc.backup").write_text("".join(lines), encoding="utf-8")
+
+    # 2. PerOutputVirtualDesktops
+    prev_desk = kread("kwinrc", "Desktops", "PerOutputVirtualDesktops", "__UNSET__")
+    prev_win = kread("kwinrc", "Windows", "PerOutputVirtualDesktops", "__UNSET__")
+    (snap_dir / "per_output_desktops.backup").write_text(f"{prev_desk}\t{prev_win}\n", encoding="utf-8")
+
+    # 3. Virtual desktops & rows
+    desks = get_virtual_desktops()
+    rows_raw = kread("kwinrc", "Desktops", "Rows", "1")
+    rows = int(rows_raw) if rows_raw.isdigit() else 1
+    (snap_dir / "desktops.backup.json").write_text(
+        json.dumps({"rows": rows, "desktops": desks}, indent=2),
+        encoding="utf-8",
+    )
+
+    # 4. Manifest
+    manifest = {
+        "id": snap_id,
+        "created_at": datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "reason": reason,
+        "desktop_count": len(desks),
+        "rows": rows,
+    }
+    (snap_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # Update `latest` symlink atomically
+    tmp_link = BACKUPS_DIR / f".latest.{os.getpid()}"
+    try:
+        tmp_link.symlink_to(snap_id)
+        tmp_link.replace(LATEST_LINK)
+    finally:
+        if tmp_link.exists() or tmp_link.is_symlink():
+            try:
+                tmp_link.unlink()
+            except OSError:
+                pass
+    return snap_dir
+
+
+def restore_snapshot(snap_dir: Path) -> list[str]:
+    """Restore shortcuts, PerOutputVirtualDesktops, and virtual desktops from snap_dir."""
+    restored: list[str] = []
+
+    sc_backup = snap_dir / "kglobalshortcutsrc.backup"
+    if sc_backup.exists():
+        for line in sc_backup.read_text(encoding="utf-8").splitlines():
+            if "\t" not in line:
+                continue
+            key, val = line.split("\t", 1)
+            if not key:
+                continue
+            kwrite("kglobalshortcutsrc", "kwin", key, val if val else None)
+        restored.append("shortcuts")
+
+    po_backup = snap_dir / "per_output_desktops.backup"
+    if po_backup.exists():
+        raw = po_backup.read_text(encoding="utf-8").strip()
+        if "\t" in raw:
+            prev_desk, prev_win = raw.split("\t", 1)
+            kwrite("kwinrc", "Desktops", "PerOutputVirtualDesktops", None if prev_desk == "__UNSET__" else prev_desk)
+            kwrite("kwinrc", "Windows", "PerOutputVirtualDesktops", None if prev_win == "__UNSET__" else prev_win)
+            restored.append("PerOutputVirtualDesktops")
+
+    desks_backup = snap_dir / "desktops.backup.json"
+    if desks_backup.exists():
+        data = json.loads(desks_backup.read_text(encoding="utf-8"))
+        target_desktops = data.get("desktops", [])
+        target_rows = int(data.get("rows", 1))
+        if target_desktops:
+            live = get_virtual_desktops()
+            target_ids = {d["id"] for d in target_desktops}
+            live_by_id = {d["id"]: d for d in live}
+            for d in sorted(target_desktops, key=lambda x: x["position"]):
+                if d["id"] not in live_by_id:
+                    create_virtual_desktop(d["position"], d["name"])
+                elif live_by_id[d["id"]]["name"] != d["name"]:
+                    rename_virtual_desktop(d["id"], d["name"])
+            live_after = get_virtual_desktops()
+            keep_count = len(live_after)
+            for d in reversed(live_after):
+                if keep_count <= len(target_desktops) and d["id"] in target_ids:
+                    continue
+                if d["id"] not in target_ids and keep_count > 1:
+                    remove_virtual_desktop(d["id"])
+                    keep_count -= 1
+            kwrite("kwinrc", "Desktops", "Rows", str(target_rows))
+            restored.append(f"{len(target_desktops)} virtual desktop(s)")
+
+    reconfigure_kwin()
+    return restored
+
+
+def strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", text)
+
+
+def get_monitors() -> list[dict[str, Any]]:
+    """Return enabled monitors sorted left-to-right (geometry.x, geometry.y, name)."""
+    monitors: list[dict[str, Any]] = []
+
+    # Try kscreen-doctor -j first (structured JSON)
+    rc, out, _ = run_cmd(["kscreen-doctor", "-j"])
+    if rc == 0 and out.strip():
+        try:
+            data = json.loads(out)
+            for item in data.get("outputs", []):
+                if not item.get("connected") or not item.get("enabled"):
+                    continue
+                pos = item.get("pos", {})
+                size = item.get("size", {})
+                mode_id = item.get("currentModeId")
+                rate = 0.0
+                for m in item.get("modes", []):
+                    if m.get("id") == mode_id:
+                        rate = float(m.get("refreshRate", 0.0))
+                        break
+                monitors.append({
+                    "id": item.get("id", 0),
+                    "name": item.get("name", "unknown"),
+                    "x": int(pos.get("x", 0)),
+                    "y": int(pos.get("y", 0)),
+                    "width": int(size.get("width", 1920)),
+                    "height": int(size.get("height", 1080)),
+                    "rate": round(rate, 2),
+                    "priority": int(item.get("priority", 0)),
+                    "scale": float(item.get("scale", 1.0)),
+                })
+        except (json.JSONDecodeError, ValueError, TypeError):
+            monitors = []
+
+    # Fallback: parse `kscreen-doctor -o` text
+    if not monitors:
+        rc, out, _ = run_cmd(["kscreen-doctor", "-o"])
+        if rc == 0 and out.strip():
+            current: dict[str, Any] | None = None
+            for raw_line in strip_ansi(out).splitlines():
+                line = raw_line.strip()
+                m_out = re.match(r"^Output:\s+(\d+)\s+(\S+)", line)
+                if m_out:
+                    if current and current.get("enabled") and current.get("connected"):
+                        monitors.append(current)
+                    current = {
+                        "id": int(m_out.group(1)),
+                        "name": m_out.group(2),
+                        "enabled": False,
+                        "connected": False,
+                        "x": 0, "y": 0, "width": 1920, "height": 1080,
+                        "rate": 0.0, "priority": 0, "scale": 1.0,
+                    }
+                    continue
+                if current is None:
+                    continue
+                if line == "enabled":
+                    current["enabled"] = True
+                elif line == "connected":
+                    current["connected"] = True
+                elif line.startswith("priority "):
+                    try:
+                        current["priority"] = int(line.split()[1])
+                    except (IndexError, ValueError):
+                        pass
+                elif line.startswith("Geometry:"):
+                    m_geo = re.search(r"(-?\d+),(-?\d+)\s+(\d+)x(\d+)", line)
+                    if m_geo:
+                        current["x"] = int(m_geo.group(1))
+                        current["y"] = int(m_geo.group(2))
+                        current["width"] = int(m_geo.group(3))
+                        current["height"] = int(m_geo.group(4))
+                elif line.startswith("Scale:"):
+                    try:
+                        current["scale"] = float(line.split()[1])
+                    except (IndexError, ValueError):
+                        pass
+                elif line.startswith("Modes:"):
+                    m_mode = re.search(r"(\d+)x(\d+)@(\d+(?:\.\d+)?)\*", line)
+                    if m_mode:
+                        current["rate"] = round(float(m_mode.group(3)), 2)
+            if current and current.get("enabled") and current.get("connected"):
+                monitors.append(current)
+
+    monitors.sort(key=lambda m: (m["x"], m["y"], m["name"]))
+    return monitors
+
+
+def get_virtual_desktops() -> list[dict[str, Any]]:
+    """Query KDE's VirtualDesktopManager via D-Bus, falling back to kwinrc."""
+    desktops: list[dict[str, Any]] = []
+    rc, out, _ = run_cmd([
+        "gdbus", "call", "--session",
+        "-d", "org.kde.KWin",
+        "-o", "/VirtualDesktopManager",
+        "-m", "org.freedesktop.DBus.Properties.Get",
+        "org.kde.KWin.VirtualDesktopManager",
+        "desktops",
+    ])
+    if rc == 0 and out.strip():
+        # Typical gdbus format: only the first tuple includes the `uint32` type annotation:
+        # (<[(uint32 0, 'uuid', 'Desktop 1'), (1, 'uuid2', 'Desktop 2'), ...]>,)
+        for m in re.finditer(r"\((?:uint32\s+)?(\d+),\s*'([^']+)',\s*'((?:\\'|[^'])*)'\)", out):
+            desktops.append({
+                "position": int(m.group(1)),
+                "id": m.group(2),
+                "name": m.group(3).replace("\\'", "'"),
+            })
+        if desktops:
+            desktops.sort(key=lambda d: d["position"])
+            return desktops
+
+    # Fallback: read kwinrc [Desktops]
+    count_str = kread("kwinrc", "Desktops", "Number", "1")
+    try:
+        count = max(1, int(count_str))
+    except ValueError:
+        count = 1
+    for i in range(1, count + 1):
+        d_id = kread("kwinrc", "Desktops", f"Id_{i}", f"desktop-{i}")
+        d_name = kread("kwinrc", "Desktops", f"Name_{i}", f"Desktop {i}")
+        desktops.append({"position": i - 1, "id": d_id, "name": d_name})
+    return desktops
+
+
+def create_virtual_desktop(position: int, name: str) -> tuple[bool, str]:
+    rc, _, err = run_cmd([
+        "gdbus", "call", "--session",
+        "-d", "org.kde.KWin",
+        "-o", "/VirtualDesktopManager",
+        "-m", "org.kde.KWin.VirtualDesktopManager.createDesktop",
+        str(position), name,
+    ])
+    if rc == 0:
+        return True, ""
+    return False, err.strip() or "Failed to create desktop via D-Bus."
+
+
+def remove_virtual_desktop(desktop_id: str) -> tuple[bool, str]:
+    rc, _, err = run_cmd([
+        "gdbus", "call", "--session",
+        "-d", "org.kde.KWin",
+        "-o", "/VirtualDesktopManager",
+        "-m", "org.kde.KWin.VirtualDesktopManager.removeDesktop",
+        desktop_id,
+    ])
+    if rc == 0:
+        return True, ""
+    return False, err.strip() or "Failed to remove desktop via D-Bus."
+
+
+def rename_virtual_desktop(desktop_id: str, new_name: str) -> tuple[bool, str]:
+    rc, _, err = run_cmd([
+        "gdbus", "call", "--session",
+        "-d", "org.kde.KWin",
+        "-o", "/VirtualDesktopManager",
+        "-m", "org.kde.KWin.VirtualDesktopManager.setDesktopName",
+        desktop_id, new_name,
+    ])
+    if rc == 0:
+        return True, ""
+    return False, err.strip() or "Failed to rename desktop via D-Bus."
+
+
+def parse_desktop_screen_map(raw: str) -> dict[int, str]:
+    result: dict[int, str] = {}
+    for part in raw.split(","):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        k, v = part.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k.isdigit() and int(k) >= 1 and v:
+            result[int(k)] = v
+    return result
+
+
+def format_desktop_screen_map(mapping: dict[int, str]) -> str:
+    return ",".join(f"{k}={mapping[k]}" for k in sorted(mapping) if mapping[k])
+
+
+def normalize_shortcut(seq: str) -> str:
+    """Canonicalize shortcut strings and collapse Ctrl+Shift+1 <-> Ctrl+!."""
+    s = seq.strip()
+    if not s or s.lower() == "none":
+        return ""
+    tokens = [t.strip() for t in s.split("+") if t.strip()]
+    if not tokens:
+        return ""
+    mods = set()
+    key = tokens[-1]
+    for t in tokens[:-1]:
+        tl = t.lower()
+        if tl in ("ctrl", "control"):
+            mods.add("Ctrl")
+        elif tl == "shift":
+            mods.add("Shift")
+        elif tl == "alt":
+            mods.add("Alt")
+        elif tl in ("meta", "super", "win"):
+            mods.add("Meta")
+        else:
+            mods.add(t)
+
+    # Collapse shifted US digit symbols into Shift+<digit>
+    if key in SYMBOL_TO_DIGIT:
+        mods.add("Shift")
+        key = SYMBOL_TO_DIGIT[key]
+    elif len(key) == 1:
+        key = key.upper()
+
+    ordered_mods = [m for m in ("Meta", "Ctrl", "Alt", "Shift") if m in mods]
+    extra_mods = sorted(m for m in mods if m not in ("Meta", "Ctrl", "Alt", "Shift"))
+    return "+".join(ordered_mods + extra_mods + [key])
+
+
+def read_all_global_shortcuts() -> dict[str, list[dict[str, str]]]:
+    """Return {normalized_shortcut: [{section, key, friendly, active_raw, full_value}, ...]}.
+
+    Parses KDE's KConfig format directly instead of Python's configparser, because
+    configparser treats ':' as a key/value delimiter (breaking keys like
+    'VirtualDesktopScreenRouter: Switch to Desktop 1=...') and rejects KDE's
+    nested '[services][org.kde.foo.desktop]' headers or repeated keys.
+    """
+    index: dict[str, list[dict[str, str]]] = {}
+    if not SHORTCUTS_FILE.exists():
+        return index
+
+    try:
+        content = SHORTCUTS_FILE.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return index
+
+    section = ""
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.startswith(";"):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1]
+            continue
+        if not section or "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key == "_k_friendly_name":
+            continue
+
+        parts = value.split(",", 2)
+        active_raw = parts[0] if parts else ""
+        friendly = parts[2] if len(parts) >= 3 else key
+        if not active_raw or active_raw.lower() == "none":
+            continue
+        for combo in re.split(r"\\t|\t", active_raw):
+            norm = normalize_shortcut(combo)
+            if not norm:
+                continue
+            index.setdefault(norm, []).append({
+                "section": section,
+                "key": key,
+                "friendly": friendly,
+                "active_raw": combo,
+                "full_value": value,
+            })
+    return index
+
+
+def get_script_shortcut(kind: str, desktop_num: int) -> str:
+    if kind == "switch":
+        key = f"VirtualDesktopScreenRouter: Switch to Desktop {desktop_num}"
+        default = f"Ctrl+{desktop_num}"
+    else:
+        key = f"VirtualDesktopScreenRouter: Window to Desktop {desktop_num}"
+        default = f"Ctrl+Shift+{desktop_num}"
+    raw = kread("kglobalshortcutsrc", "kwin", key, "")
+    if not raw:
+        return default
+    active = raw.split(",", 1)[0].split("\t", 1)[0].strip()
+    return "" if active.lower() == "none" else active
+
+
+def find_conflicts(desired: list[tuple[str, str, str]]) -> dict[str, list[dict[str, str]]]:
+    """Given list of (action_id, label, shortcut_str), return map of action_id -> conflicts."""
+    global_index = read_all_global_shortcuts()
+    own_map: dict[str, list[tuple[str, str]]] = {}
+    for action_id, label, seq in desired:
+        norm = normalize_shortcut(seq)
+        if norm:
+            own_map.setdefault(norm, []).append((action_id, label))
+
+    conflicts: dict[str, list[dict[str, str]]] = {}
+    for action_id, label, seq in desired:
+        norm = normalize_shortcut(seq)
+        if not norm:
+            continue
+        found: list[dict[str, str]] = []
+        # Check internal duplicates
+        for other_id, other_label in own_map.get(norm, []):
+            if other_id != action_id:
+                found.append({
+                    "section": "Screen Router (internal)",
+                    "key": other_id,
+                    "friendly": other_label,
+                    "active_raw": seq,
+                    "full_value": "",
+                    "internal": "1",
+                })
+        # Check external shortcuts
+        for entry in global_index.get(norm, []):
+            if entry["section"] == "kwin" and entry["key"] == action_id:
+                continue
+            found.append(entry)
+        if found:
+            conflicts[action_id] = found
+    return conflicts
+
+
+def cli_check_conflicts() -> int:
+    desktops = get_virtual_desktops()
+    count = min(9, len(desktops) if desktops else 9)
+    desired = []
+    for n in range(1, count + 1):
+        desired.append((
+            f"VirtualDesktopScreenRouter: Switch to Desktop {n}",
+            f"Jump to Desktop {n}",
+            get_script_shortcut("switch", n),
+        ))
+        desired.append((
+            f"VirtualDesktopScreenRouter: Window to Desktop {n}",
+            f"Move Window to Desktop {n}",
+            get_script_shortcut("move", n),
+        ))
+    conflicts = find_conflicts(desired)
+    if not conflicts:
+        print("No shortcut conflicts detected.")
+        return 0
+    print(f"Found conflicts for {len(conflicts)} action(s):")
+    for action_id, items in conflicts.items():
+        for it in items:
+            print(f"  - {action_id} conflicts with [{it['section']}] {it['key']} ({it['active_raw']})")
+    return 1
+
+
+def launch_gui() -> int:
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPen
+    from PySide6.QtWidgets import (
+        QApplication,
+        QCheckBox,
+        QComboBox,
+        QFrame,
+        QHBoxLayout,
+        QHeaderView,
+        QInputDialog,
+        QKeySequenceEdit,
+        QLabel,
+        QListWidget,
+        QMessageBox,
+        QPushButton,
+        QTableWidget,
+        QTableWidgetItem,
+        QTabWidget,
+        QVBoxLayout,
+        QWidget,
+    )
+
+    class MonitorLayoutCanvas(QFrame):
+        """Scaled visual preview of physical monitor arrangement and assigned desktops."""
+
+        def __init__(self, parent: QWidget | None = None) -> None:
+            super().__init__(parent)
+            self.monitors: list[dict[str, Any]] = []
+            self.desktop_assignments: dict[str, list[int]] = {}
+            self.setMinimumHeight(200)
+            self.setFrameShape(QFrame.Shape.StyledPanel)
+
+        def set_data(
+            self,
+            monitors: list[dict[str, Any]],
+            assignments: dict[str, list[int]],
+        ) -> None:
+            self.monitors = monitors
+            self.desktop_assignments = assignments
+            self.update()
+
+        def paintEvent(self, event: Any) -> None:
+            super().paintEvent(event)
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+            w = self.width()
+            h = self.height()
+            pad = 24
+
+            if not self.monitors:
+                painter.setPen(self.palette().text().color())
+                painter.drawText(
+                    self.rect(),
+                    Qt.AlignmentFlag.AlignCenter,
+                    "No connected monitors detected (check kscreen-doctor -o).",
+                )
+                return
+
+            min_x = min(m["x"] for m in self.monitors)
+            min_y = min(m["y"] for m in self.monitors)
+            max_x = max(m["x"] + m["width"] for m in self.monitors)
+            max_y = max(m["y"] + m["height"] for m in self.monitors)
+
+            total_w = max(1, max_x - min_x)
+            total_h = max(1, max_y - min_y)
+            scale = min((w - 2 * pad) / total_w, (h - 2 * pad) / total_h)
+
+            draw_w = total_w * scale
+            draw_h = total_h * scale
+            offset_x = (w - draw_w) / 2.0
+            offset_y = (h - draw_h) / 2.0
+
+            accent = self.palette().highlight().color()
+            border_color = accent
+            fill_color = QColor(accent)
+            fill_color.setAlpha(45)
+            text_color = self.palette().text().color()
+
+            for idx, m in enumerate(self.monitors):
+                rx = offset_x + (m["x"] - min_x) * scale
+                ry = offset_y + (m["y"] - min_y) * scale
+                rw = max(48.0, m["width"] * scale)
+                rh = max(40.0, m["height"] * scale)
+                rect = QRectF(rx + 2, ry + 2, rw - 4, rh - 4)
+
+                painter.setBrush(fill_color)
+                painter.setPen(QPen(border_color, 2))
+                painter.drawRoundedRect(rect, 8, 8)
+
+                painter.setPen(text_color)
+                title_font = QFont(self.font())
+                title_font.setBold(True)
+                title_font.setPointSize(max(9, title_font.pointSize() + 1))
+                painter.setFont(title_font)
+
+                assigned = self.desktop_assignments.get(m["name"], [])
+                desk_str = ", ".join(str(d) for d in assigned) if assigned else "—"
+                res_str = f"{m['width']}×{m['height']}"
+                if m["rate"]:
+                    res_str += f" @ {m['rate']:.0f}Hz"
+
+                info = (
+                    f"Screen {idx + 1}: {m['name']}\n"
+                    f"{res_str}\n"
+                    f"Desktops: {desk_str}"
+                )
+                painter.drawText(rect.adjusted(6, 6, -6, -6), Qt.AlignmentFlag.AlignCenter, info)
+
+    class ScreenRouterWindow(QWidget):
+        def __init__(self) -> None:
+            super().__init__()
+            self.setWindowTitle("Virtual Desktop Screen Router")
+            self.resize(860, 620)
+
+            self.monitors: list[dict[str, Any]] = []
+            self.desktops: list[dict[str, Any]] = []
+            self.desktop_screen_map: dict[int, str] = parse_desktop_screen_map(
+                kread("kwinrc", CONFIG_GROUP, "desktopScreenMap", "")
+            )
+            self._shortcut_widgets: dict[str, QKeySequenceEdit] = {}
+
+            root = QVBoxLayout(self)
+
+            # Critical prerequisite bar synced with Window Management -> Virtual Desktops
+            prereq_frame = QFrame()
+            prereq_frame.setFrameShape(QFrame.Shape.StyledPanel)
+            prereq_layout = QVBoxLayout(prereq_frame)
+            prereq_top = QHBoxLayout()
+
+            self.chk_per_output = QCheckBox(
+                "Switch desktops independently for each screen (required)"
+            )
+            bold_font = QFont(self.font())
+            bold_font.setBold(True)
+            self.chk_per_output.setFont(bold_font)
+            self.chk_per_output.toggled.connect(self.on_toggle_per_output)
+            prereq_top.addWidget(self.chk_per_output, 1)
+
+            btn_open_kcm = QPushButton("Open KDE Virtual Desktops Settings")
+            btn_open_kcm.clicked.connect(self.on_open_kde_virtual_desktops)
+            prereq_top.addWidget(btn_open_kcm)
+            prereq_layout.addLayout(prereq_top)
+
+            self.prereq_warning = QLabel()
+            self.prereq_warning.setWordWrap(True)
+            prereq_layout.addWidget(self.prereq_warning)
+            root.addWidget(prereq_frame)
+
+            self.tabs = QTabWidget()
+            root.addWidget(self.tabs)
+
+            self._build_monitors_tab()
+            self._build_desktops_tab()
+            self._build_shortcuts_tab()
+            self._build_backups_tab()
+
+            footer = QHBoxLayout()
+            self.status_label = QLabel("Ready.")
+            footer.addWidget(self.status_label, 1)
+            btn_close = QPushButton("Close")
+            btn_close.clicked.connect(self.close)
+            footer.addWidget(btn_close)
+            root.addLayout(footer)
+
+            self.refresh_all()
+
+        def _build_monitors_tab(self) -> None:
+            tab = QWidget()
+            layout = QVBoxLayout(tab)
+
+            header = QLabel("<b>Monitor Arrangement (sorted left-to-right)</b>")
+            layout.addWidget(header)
+
+            self.canvas = MonitorLayoutCanvas()
+            layout.addWidget(self.canvas)
+
+            self.monitors_table = QTableWidget(0, 6)
+            self.monitors_table.setHorizontalHeaderLabels(
+                ["Screen #", "Output", "Resolution @ Rate", "Position (x, y)", "Priority", "Assigned Desktops"]
+            )
+            self.monitors_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            self.monitors_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            self.monitors_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            layout.addWidget(self.monitors_table)
+
+            btn_row = QHBoxLayout()
+            btn_refresh = QPushButton("Refresh Monitors")
+            btn_refresh.clicked.connect(self.refresh_all)
+            btn_row.addWidget(btn_refresh)
+            btn_row.addStretch()
+            layout.addLayout(btn_row)
+
+            self.tabs.addTab(tab, "Monitors")
+
+        def _build_desktops_tab(self) -> None:
+            tab = QWidget()
+            layout = QVBoxLayout(tab)
+
+            header = QLabel("<b>Virtual Desktops &amp; Screen Association</b>")
+            layout.addWidget(header)
+
+            hint = QLabel(
+                "<small>Create or remove KDE virtual desktops and choose which monitor each desktop is pinned to. "
+                "<b>Auto (Left → Right)</b> distributes desktops round-robin across connected monitors.</small>"
+            )
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+
+            self.desktops_table = QTableWidget(0, 3)
+            self.desktops_table.setHorizontalHeaderLabels(["#", "Desktop Name", "Assigned Monitor"])
+            self.desktops_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            self.desktops_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            self.desktops_table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+            self.desktops_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            layout.addWidget(self.desktops_table)
+
+            btn_row = QHBoxLayout()
+            btn_add = QPushButton("+ Add Desktop")
+            btn_add.clicked.connect(self.on_add_desktop)
+            btn_rename = QPushButton("Rename Selected")
+            btn_rename.clicked.connect(self.on_rename_desktop)
+            btn_remove = QPushButton("− Remove Selected")
+            btn_remove.clicked.connect(self.on_remove_desktop)
+            btn_auto = QPushButton("Auto-Assign All")
+            btn_auto.clicked.connect(self.on_auto_assign_desktops)
+            btn_apply = QPushButton("Apply Mapping")
+            btn_apply.setDefault(True)
+            btn_apply.clicked.connect(self.on_apply_mapping)
+
+            btn_row.addWidget(btn_add)
+            btn_row.addWidget(btn_rename)
+            btn_row.addWidget(btn_remove)
+            btn_row.addStretch()
+            btn_row.addWidget(btn_auto)
+            btn_row.addWidget(btn_apply)
+            layout.addLayout(btn_row)
+
+            self.tabs.addTab(tab, "Virtual Desktops")
+
+        def _build_shortcuts_tab(self) -> None:
+            tab = QWidget()
+            layout = QVBoxLayout(tab)
+
+            header = QLabel("<b>Shortcuts &amp; Conflict Checker</b>")
+            layout.addWidget(header)
+
+            self.shortcuts_table = QTableWidget(0, 5)
+            self.shortcuts_table.setHorizontalHeaderLabels(
+                ["Desktop", "Monitor", "Jump to Desktop", "Move Window to Desktop", "Status"]
+            )
+            self.shortcuts_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            self.shortcuts_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            self.shortcuts_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+            layout.addWidget(self.shortcuts_table, 2)
+
+            conflicts_label = QLabel("<b>Detected Conflicts</b>")
+            layout.addWidget(conflicts_label)
+
+            self.conflicts_list = QListWidget()
+            self.conflicts_list.setMaximumHeight(130)
+            layout.addWidget(self.conflicts_list, 1)
+
+            self.chk_unbind = QCheckBox(
+                "Automatically back up and unbind conflicting shortcuts when applying"
+            )
+            self.chk_unbind.setChecked(True)
+            layout.addWidget(self.chk_unbind)
+
+            btn_row = QHBoxLayout()
+            btn_check = QPushButton("Check Conflicts")
+            btn_check.clicked.connect(self.check_conflicts_ui)
+            btn_reset = QPushButton("Reset to Ctrl+[1-9]")
+            btn_reset.clicked.connect(self.on_reset_shortcuts)
+            btn_apply = QPushButton("Apply Shortcuts")
+            btn_apply.clicked.connect(self.on_apply_shortcuts)
+
+            btn_row.addWidget(btn_check)
+            btn_row.addWidget(btn_reset)
+            btn_row.addStretch()
+            btn_row.addWidget(btn_apply)
+            layout.addLayout(btn_row)
+
+            self.tabs.addTab(tab, "Shortcuts & Conflicts")
+
+        def _build_backups_tab(self) -> None:
+            tab = QWidget()
+            layout = QVBoxLayout(tab)
+
+            header = QLabel("<b>Timestamped Backup Snapshots &amp; Restore</b>")
+            layout.addWidget(header)
+
+            hint = QLabel(
+                "<small>Works identically whether you installed via <b>System Settings → KWin Scripts</b> "
+                "or <code>./install.sh</code>. Snapshots are stored under "
+                f"<code>{BACKUPS_DIR}</code> and are never overwritten.</small>"
+            )
+            hint.setWordWrap(True)
+            layout.addWidget(hint)
+
+            self.backups_table = QTableWidget(0, 5)
+            self.backups_table.setHorizontalHeaderLabels(
+                ["Snapshot ID", "Created At", "Reason", "Desktops", "Rows"]
+            )
+            self.backups_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            self.backups_table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+            self.backups_table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+            self.backups_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            self.backups_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            layout.addWidget(self.backups_table)
+
+            btn_row = QHBoxLayout()
+            btn_create = QPushButton("Create Backup Snapshot")
+            btn_create.clicked.connect(self.on_create_snapshot)
+            btn_refresh = QPushButton("Refresh")
+            btn_refresh.clicked.connect(self._populate_backups)
+            btn_restore = QPushButton("Restore Selected Snapshot")
+            btn_restore.clicked.connect(self.on_restore_snapshot)
+
+            btn_row.addWidget(btn_create)
+            btn_row.addWidget(btn_refresh)
+            btn_row.addStretch()
+            btn_row.addWidget(btn_restore)
+            layout.addLayout(btn_row)
+
+            self.tabs.addTab(tab, "Backups & Restore")
+
+        def _populate_backups(self) -> None:
+            self._snapshots = list_snapshots()
+            self.backups_table.setRowCount(len(self._snapshots))
+            for row, s in enumerate(self._snapshots):
+                label = f"{s['id']} (latest)" if s["is_latest"] else s["id"]
+                vals = [
+                    label,
+                    str(s["created_at"]),
+                    str(s["reason"]),
+                    str(s["desktop_count"]),
+                    str(s["rows"]),
+                ]
+                for col, text in enumerate(vals):
+                    self.backups_table.setItem(row, col, QTableWidgetItem(text))
+
+        def on_create_snapshot(self) -> None:
+            snap_dir = create_snapshot(reason="gui-manual")
+            self._populate_backups()
+            self.status_label.setText(f"Created backup snapshot: {snap_dir.name}")
+
+        def on_restore_snapshot(self) -> None:
+            row = self.backups_table.currentRow()
+            if row < 0 or row >= len(self._snapshots):
+                QMessageBox.information(self, "Select a Snapshot", "Please select a backup snapshot to restore.")
+                return
+            snap = self._snapshots[row]
+            reply = QMessageBox.question(
+                self,
+                "Restore Backup Snapshot",
+                f"Restore shortcuts, PerOutputVirtualDesktops, and virtual desktops from snapshot '{snap['id']}'?",
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            restored = restore_snapshot(snap["path"])
+            self.refresh_all()
+            self.status_label.setText(
+                f"Restored from snapshot '{snap['id']}': {', '.join(restored) or 'nothing to restore'}."
+            )
+
+        def _effective_monitor_for(self, desktop_num: int) -> str:
+            explicit = self.desktop_screen_map.get(desktop_num)
+            if explicit and any(m["name"] == explicit for m in self.monitors):
+                return explicit
+            if self.monitors:
+                return self.monitors[(desktop_num - 1) % len(self.monitors)]["name"]
+            return "—"
+
+        def _compute_assignments(self) -> dict[str, list[int]]:
+            assignments: dict[str, list[int]] = {m["name"]: [] for m in self.monitors}
+            for i in range(1, len(self.desktops) + 1):
+                target = self._effective_monitor_for(i)
+                if target in assignments:
+                    assignments[target].append(i)
+            return assignments
+
+        def _sync_prereq_ui(self, enabled: bool) -> None:
+            self.chk_per_output.blockSignals(True)
+            self.chk_per_output.setChecked(enabled)
+            self.chk_per_output.blockSignals(False)
+
+            script_on = is_script_enabled()
+            if enabled:
+                self.prereq_warning.setText(
+                    "<span style='color:#2ea043;'><b>✓ Ready:</b></span> "
+                    "Synced with <i>Window Management → Virtual Desktops</i> "
+                    f"(Script enabled: <b>{'Yes' if script_on else 'No'}</b>)."
+                )
+            else:
+                self.prereq_warning.setText(
+                    "<span style='color:#e05252;'><b>⚠ Disabled:</b></span> "
+                    "<b>Switch desktops independently for each screen</b> is turned off in "
+                    "<i>Window Management → Virtual Desktops</i>. "
+                    "This KWin script cannot route desktops per screen without it, so it has been disabled. "
+                    "Check the box above to enable both."
+                )
+
+        def on_toggle_per_output(self, checked: bool) -> None:
+            if not list_snapshots():
+                create_snapshot(reason="gui-auto-baseline")
+            set_per_output_desktops_enabled(checked)
+            set_script_enabled(checked)
+            reconfigure_kwin()
+            self._sync_prereq_ui(checked)
+            self._populate_backups()
+            if checked:
+                self.status_label.setText(
+                    "Enabled independent per-screen virtual desktops and enabled the KWin script. "
+                    "Log out and back in to restart KWin."
+                )
+                QMessageBox.information(
+                    self,
+                    "Restart Required",
+                    "Independent per-screen virtual desktops have been enabled.\n\n"
+                    "Please log out and log back in (or restart KWin) for KWin to switch "
+                    "into per-screen virtual desktop mode.",
+                )
+            else:
+                self.status_label.setText(
+                    "Disabled independent per-screen virtual desktops and disabled the KWin script. "
+                    "Log out and back in to restart KWin."
+                )
+                QMessageBox.information(
+                    self,
+                    "Restart Required",
+                    "Independent per-screen virtual desktops and the KWin script have been disabled.\n\n"
+                    "Please log out and log back in (or restart KWin) for this change to take full effect.",
+                )
+
+        def on_open_kde_virtual_desktops(self) -> None:
+            subprocess.Popen(
+                ["kcmshell6", "kcm_kwin_virtualdesktops"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+        def refresh_all(self) -> None:
+            per_output_enabled = is_per_output_desktops_enabled()
+            if not per_output_enabled and is_script_enabled():
+                set_script_enabled(False)
+                reconfigure_kwin()
+            self._sync_prereq_ui(per_output_enabled)
+
+            self.monitors = get_monitors()
+            self.desktops = get_virtual_desktops()
+            self._populate_monitors()
+            self._populate_desktops()
+            self._populate_shortcuts()
+            self._populate_backups()
+            self.check_conflicts_ui()
+            self.status_label.setText(
+                f"Detected {len(self.monitors)} monitor(s) and {len(self.desktops)} virtual desktop(s)."
+            )
+
+        def _populate_monitors(self) -> None:
+            assignments = self._compute_assignments()
+            self.canvas.set_data(self.monitors, assignments)
+
+            self.monitors_table.setRowCount(len(self.monitors))
+            for row, m in enumerate(self.monitors):
+                res = f"{m['width']}×{m['height']}"
+                if m["rate"]:
+                    res += f" @ {m['rate']:.2f} Hz"
+                desks = ", ".join(str(d) for d in assignments.get(m["name"], [])) or "—"
+                vals = [
+                    f"Screen {row + 1}",
+                    m["name"],
+                    res,
+                    f"({m['x']}, {m['y']})",
+                    str(m["priority"]),
+                    desks,
+                ]
+                for col, text in enumerate(vals):
+                    self.monitors_table.setItem(row, col, QTableWidgetItem(text))
+
+        def _populate_desktops(self) -> None:
+            self.desktops_table.setRowCount(len(self.desktops))
+            monitor_names = [m["name"] for m in self.monitors]
+            for row, d in enumerate(self.desktops):
+                num = row + 1
+                num_item = QTableWidgetItem(str(num))
+                num_item.setFlags(num_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.desktops_table.setItem(row, 0, num_item)
+
+                name_item = QTableWidgetItem(d["name"])
+                name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.desktops_table.setItem(row, 1, name_item)
+
+                combo = QComboBox()
+                auto_name = monitor_names[row % len(monitor_names)] if monitor_names else "none"
+                combo.addItem(f"Auto (Left → Right: {auto_name})", "")
+                for m_idx, m in enumerate(self.monitors):
+                    combo.addItem(f"Screen {m_idx + 1}: {m['name']}", m["name"])
+
+                current = self.desktop_screen_map.get(num, "")
+                if current:
+                    idx = combo.findData(current)
+                    if idx >= 0:
+                        combo.setCurrentIndex(idx)
+                self.desktops_table.setCellWidget(row, 2, combo)
+
+        def _populate_shortcuts(self) -> None:
+            count = min(9, len(self.desktops))
+            self.shortcuts_table.setRowCount(count)
+            self._shortcut_widgets.clear()
+
+            for row in range(count):
+                num = row + 1
+                d_name = self.desktops[row]["name"]
+                self.shortcuts_table.setItem(row, 0, QTableWidgetItem(f"{num}: {d_name}"))
+                self.shortcuts_table.setItem(row, 1, QTableWidgetItem(self._effective_monitor_for(num)))
+
+                jump_edit = QKeySequenceEdit(QKeySequence(get_script_shortcut("switch", num)))
+                move_edit = QKeySequenceEdit(QKeySequence(get_script_shortcut("move", num)))
+                jump_edit.keySequenceChanged.connect(lambda _seq: self.check_conflicts_ui())
+                move_edit.keySequenceChanged.connect(lambda _seq: self.check_conflicts_ui())
+
+                self.shortcuts_table.setCellWidget(row, 2, jump_edit)
+                self.shortcuts_table.setCellWidget(row, 3, move_edit)
+                self._shortcut_widgets[f"VirtualDesktopScreenRouter: Switch to Desktop {num}"] = jump_edit
+                self._shortcut_widgets[f"VirtualDesktopScreenRouter: Window to Desktop {num}"] = move_edit
+
+                status_item = QTableWidgetItem("OK")
+                status_item.setFlags(status_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.shortcuts_table.setItem(row, 4, status_item)
+
+        def _collect_desired_shortcuts(self) -> list[tuple[str, str, str]]:
+            desired: list[tuple[str, str, str]] = []
+            count = min(9, len(self.desktops))
+            for num in range(1, count + 1):
+                jump_id = f"VirtualDesktopScreenRouter: Switch to Desktop {num}"
+                move_id = f"VirtualDesktopScreenRouter: Window to Desktop {num}"
+                jump_seq = self._shortcut_widgets[jump_id].keySequence().toString(
+                    QKeySequence.SequenceFormat.PortableText
+                )
+                move_seq = self._shortcut_widgets[move_id].keySequence().toString(
+                    QKeySequence.SequenceFormat.PortableText
+                )
+                desired.append((jump_id, f"Jump to Desktop {num}", jump_seq))
+                desired.append((move_id, f"Move Window to Desktop {num}", move_seq))
+            return desired
+
+        def check_conflicts_ui(self) -> None:
+            desired = self._collect_desired_shortcuts()
+            conflicts = find_conflicts(desired)
+            self.conflicts_list.clear()
+
+            count = min(9, len(self.desktops))
+            for row in range(count):
+                num = row + 1
+                jump_id = f"VirtualDesktopScreenRouter: Switch to Desktop {num}"
+                move_id = f"VirtualDesktopScreenRouter: Window to Desktop {num}"
+                row_conflicts = conflicts.get(jump_id, []) + conflicts.get(move_id, [])
+                item = self.shortcuts_table.item(row, 4)
+                if item is None:
+                    continue
+                if row_conflicts:
+                    item.setText(f"Conflict ({len(row_conflicts)})")
+                    item.setForeground(QColor("#e05252"))
+                    tips = [f"[{c['section']}] {c['key']} ({c['active_raw']})" for c in row_conflicts]
+                    item.setToolTip("\n".join(tips))
+                else:
+                    item.setText("OK")
+                    item.setForeground(QColor("#2ea043"))
+                    item.setToolTip("No conflicts found.")
+
+            if not conflicts:
+                self.conflicts_list.addItem("✓ No shortcut conflicts detected.")
+            else:
+                for action_id, items in conflicts.items():
+                    short_name = action_id.replace("VirtualDesktopScreenRouter: ", "")
+                    for it in items:
+                        self.conflicts_list.addItem(
+                            f"✗ {short_name} conflicts with [{it['section']}] {it['key']} ({it['active_raw']})"
+                        )
+
+        def on_add_desktop(self) -> None:
+            next_num = len(self.desktops) + 1
+            name, ok = QInputDialog.getText(
+                self, "Add Virtual Desktop", "Desktop name:", text=f"Desktop {next_num}"
+            )
+            if not ok or not name.strip():
+                return
+            success, err = create_virtual_desktop(len(self.desktops), name.strip())
+            if not success:
+                QMessageBox.warning(self, "Could Not Create Desktop", err)
+                return
+            self.refresh_all()
+            self.status_label.setText(f"Created virtual desktop '{name.strip()}'.")
+
+        def on_rename_desktop(self) -> None:
+            row = self.desktops_table.currentRow()
+            if row < 0 or row >= len(self.desktops):
+                QMessageBox.information(self, "Select a Desktop", "Please select a desktop to rename.")
+                return
+            d = self.desktops[row]
+            name, ok = QInputDialog.getText(
+                self, "Rename Virtual Desktop", "New name:", text=d["name"]
+            )
+            if not ok or not name.strip():
+                return
+            success, err = rename_virtual_desktop(d["id"], name.strip())
+            if not success:
+                QMessageBox.warning(self, "Could Not Rename Desktop", err)
+                return
+            self.refresh_all()
+            self.status_label.setText(f"Renamed desktop {row + 1} to '{name.strip()}'.")
+
+        def on_remove_desktop(self) -> None:
+            if len(self.desktops) <= 1:
+                QMessageBox.information(self, "Cannot Remove", "At least one virtual desktop is required.")
+                return
+            row = self.desktops_table.currentRow()
+            if row < 0 or row >= len(self.desktops):
+                QMessageBox.information(self, "Select a Desktop", "Please select a desktop to remove.")
+                return
+            d = self.desktops[row]
+            reply = QMessageBox.question(
+                self,
+                "Remove Virtual Desktop",
+                f"Remove virtual desktop '{d['name']}'?",
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            success, err = remove_virtual_desktop(d["id"])
+            if not success:
+                QMessageBox.warning(self, "Could Not Remove Desktop", err)
+                return
+            removed_num = row + 1
+            shifted: dict[int, str] = {}
+            for k, v in self.desktop_screen_map.items():
+                if k < removed_num:
+                    shifted[k] = v
+                elif k > removed_num:
+                    shifted[k - 1] = v
+            self.desktop_screen_map = shifted
+            self.refresh_all()
+            self.status_label.setText(f"Removed virtual desktop '{d['name']}'.")
+
+        def on_auto_assign_desktops(self) -> None:
+            self.desktop_screen_map.clear()
+            for row in range(self.desktops_table.rowCount()):
+                combo = self.desktops_table.cellWidget(row, 2)
+                if isinstance(combo, QComboBox):
+                    combo.setCurrentIndex(0)
+            self.status_label.setText("Reset all desktops to Auto (Left → Right). Click 'Apply Mapping' to save.")
+
+        def on_apply_mapping(self) -> None:
+            new_map: dict[int, str] = {}
+            for row in range(self.desktops_table.rowCount()):
+                combo = self.desktops_table.cellWidget(row, 2)
+                if isinstance(combo, QComboBox):
+                    selected = combo.currentData()
+                    if selected:
+                        new_map[row + 1] = str(selected)
+            self.desktop_screen_map = new_map
+            encoded = format_desktop_screen_map(new_map)
+            kwrite("kwinrc", CONFIG_GROUP, "desktopScreenMap", encoded)
+            reconfigure_kwin()
+            self._populate_monitors()
+            self._populate_shortcuts()
+            self.check_conflicts_ui()
+            self.status_label.setText(
+                "Saved desktop-to-monitor mapping and reloaded KWin."
+            )
+
+        def on_reset_shortcuts(self) -> None:
+            count = min(9, len(self.desktops))
+            for num in range(1, count + 1):
+                jump_id = f"VirtualDesktopScreenRouter: Switch to Desktop {num}"
+                move_id = f"VirtualDesktopScreenRouter: Window to Desktop {num}"
+                self._shortcut_widgets[jump_id].setKeySequence(QKeySequence(f"Ctrl+{num}"))
+                self._shortcut_widgets[move_id].setKeySequence(QKeySequence(f"Ctrl+Shift+{num}"))
+            self.check_conflicts_ui()
+            self.status_label.setText("Reset shortcuts to Ctrl+[1-9] / Ctrl+Shift+[1-9]. Click 'Apply Shortcuts' to save.")
+
+        def on_apply_shortcuts(self) -> None:
+            desired = self._collect_desired_shortcuts()
+            conflicts = find_conflicts(desired)
+
+            if self.chk_unbind.isChecked() and conflicts:
+                create_snapshot(reason="gui-shortcuts-before-unbind")
+                for items in conflicts.values():
+                    for it in items:
+                        if it.get("internal"):
+                            continue
+                        section, key, full_val = it["section"], it["key"], it["full_value"]
+                        parts = full_val.split(",", 2)
+                        default_part = parts[1] if len(parts) >= 2 else "none"
+                        friendly_part = parts[2] if len(parts) >= 3 else ""
+                        if friendly_part:
+                            new_val = f"none,{default_part},{friendly_part}"
+                        else:
+                            new_val = "none"
+                        kwrite("kglobalshortcutsrc", section, key, new_val)
+                self._populate_backups()
+
+            for action_id, label, seq in desired:
+                active = seq.strip() if seq.strip() else "none"
+                default = active
+                friendly = f"Screen Router: {label}"
+                kwrite("kglobalshortcutsrc", "kwin", action_id, f"{active},{default},{friendly}")
+
+            reconfigure_kwin()
+            self.check_conflicts_ui()
+            self.status_label.setText(
+                "Saved shortcuts and reloaded KWin. Log out and back in if any shortcut does not activate immediately."
+            )
+            QMessageBox.information(
+                self,
+                "Shortcuts Saved",
+                "Your shortcuts have been saved and KWin has been notified.\n\n"
+                "If any shortcut does not take effect immediately, log out and log back in to reload KWin.",
+            )
+
+    app = QApplication(sys.argv)
+    win = ScreenRouterWindow()
+    win.show()
+    return app.exec()
+
+
+def main() -> int:
+    if "--check-conflicts" in sys.argv:
+        return cli_check_conflicts()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

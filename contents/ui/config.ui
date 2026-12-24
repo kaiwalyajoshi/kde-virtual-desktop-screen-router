@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>ScreenRouterConfig</class>
+ <widget class="QWidget" name="ScreenRouterConfig">
+  <layout class="QVBoxLayout" name="page">
+   <item>
+    <widget class="QTabWidget" name="tabs">
+     <property name="currentIndex"><number>0</number></property>
+
+     <widget class="QWidget" name="tabRouting">
+      <attribute name="title"><string>Routing</string></attribute>
+      <layout class="QVBoxLayout" name="tabRoutingBox">
+       <item>
+        <widget class="QLabel" name="routingHeading">
+         <property name="textFormat"><enum>Qt::RichText</enum></property>
+         <property name="text"><string>&lt;b&gt;&lt;span style=&quot;font-size:large&quot;&gt;Monitor &amp;amp; Desktop Mapping&lt;/span&gt;&lt;/b&gt;</string></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QWidget" name="routingGroup">
+         <layout class="QFormLayout" name="routingForm">
+          <item row="0" column="0">
+           <widget class="QLabel" name="desktopScreenMapLabel">
+            <property name="text"><string>Per-desktop &amp;monitors:</string></property>
+            <property name="buddy"><cstring>kcfg_desktopScreenMap</cstring></property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QLineEdit" name="kcfg_desktopScreenMap">
+            <property name="placeholderText"><string>e.g. 1=eDP-1,2=HDMI-A-1,3=DP-1 (leave empty for auto left-to-right)</string></property>
+            <property name="toolTip"><string>Assign virtual desktop numbers to specific output names separated by commas. Leave empty to automatically distribute desktops across monitors left-to-right.</string></property>
+           </widget>
+          </item>
+          <item row="1" column="0" colspan="2">
+           <widget class="QLabel" name="routingHint">
+            <property name="wordWrap"><bool>true</bool></property>
+            <property name="textFormat"><enum>Qt::RichText</enum></property>
+            <property name="text"><string>&lt;small&gt;When left empty, monitors are sorted left-to-right by &lt;code&gt;geometry.x&lt;/code&gt; and desktops are assigned round-robin:&lt;br&gt;&lt;b&gt;3 monitors:&lt;/b&gt; Screen 1 (1, 4, 7) &amp;bull; Screen 2 (2, 5, 8) &amp;bull; Screen 3 (3, 6, 9)&lt;br&gt;&lt;b&gt;2 monitors:&lt;/b&gt; Screen 1 (1, 3, 5, 7, 9) &amp;bull; Screen 2 (2, 4, 6, 8)&lt;br&gt;&lt;br&gt;For a visual monitor layout diagram, virtual desktop creation/removal, interactive shortcut editing, and conflict checking, launch &lt;b&gt;Virtual Desktop Screen Router&lt;/b&gt; from the app menu or KRunner (or run &lt;code&gt;~/.local/share/kwin/scripts/kde-virtual-desktop-screen-router/contents/screen-router-gui&lt;/code&gt;).&lt;/small&gt;</string></property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <spacer name="spacerRouting">
+         <property name="orientation"><enum>Qt::Vertical</enum></property>
+         <property name="sizeType"><enum>QSizePolicy::Expanding</enum></property>
+         <property name="sizeHint" stdset="0"><size><width>20</width><height>0</height></size></property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+
+     <widget class="QWidget" name="tabBehavior">
+      <attribute name="title"><string>Behavior</string></attribute>
+      <layout class="QVBoxLayout" name="tabBehaviorBox">
+       <item>
+        <widget class="QLabel" name="behaviorHeading">
+         <property name="textFormat"><enum>Qt::RichText</enum></property>
+         <property name="text"><string>&lt;b&gt;&lt;span style=&quot;font-size:large&quot;&gt;Tiling &amp;amp; Feedback&lt;/span&gt;&lt;/b&gt;</string></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="kcfg_clearTileOnMove">
+         <property name="text"><string>Clear native tile before moving a window to another monitor</string></property>
+         <property name="toolTip"><string>Sets win.tile = null before workspace.sendClientToScreen() to prevent tile geometry conflicts with Plasma native tiling or Stacklet.</string></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="kcfg_showOsd">
+         <property name="text"><string>Show on-screen popup feedback when switching or moving</string></property>
+         <property name="toolTip"><string>Displays a brief Plasma OSD banner showing the target desktop and monitor name.</string></property>
+        </widget>
+       </item>
+       <item>
+        <spacer name="spacerBehavior">
+         <property name="orientation"><enum>Qt::Vertical</enum></property>
+         <property name="sizeType"><enum>QSizePolicy::Expanding</enum></property>
+         <property name="sizeHint" stdset="0"><size><width>20</width><height>0</height></size></property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+
+     <widget class="QWidget" name="tabShortcuts">
+      <attribute name="title"><string>Shortcuts</string></attribute>
+      <layout class="QVBoxLayout" name="tabShortcutsBox">
+       <item>
+        <widget class="QLabel" name="shortcutsHeading">
+         <property name="textFormat"><enum>Qt::RichText</enum></property>
+         <property name="text"><string>&lt;b&gt;&lt;span style=&quot;font-size:large&quot;&gt;Default Keybindings&lt;/span&gt;&lt;/b&gt;</string></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QWidget" name="shortcutsGroup">
+         <layout class="QFormLayout" name="shortcutsForm">
+          <property name="labelAlignment"><set>Qt::AlignLeading|Qt::AlignLeft|Qt::AlignVCenter</set></property>
+          <item row="0" column="0"><widget class="QLabel"><property name="text"><string>Jump to virtual desktop 1–9</string></property></widget></item>
+          <item row="0" column="1"><widget class="QLabel"><property name="text"><string>&lt;b&gt;Ctrl+1&lt;/b&gt; … &lt;b&gt;Ctrl+9&lt;/b&gt;</string></property></widget></item>
+          <item row="1" column="0"><widget class="QLabel"><property name="text"><string>Move active window to desktop 1–9</string></property></widget></item>
+          <item row="1" column="1"><widget class="QLabel"><property name="text"><string>&lt;b&gt;Ctrl+Shift+1&lt;/b&gt; … &lt;b&gt;Ctrl+Shift+9&lt;/b&gt;</string></property></widget></item>
+         </layout>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="shortcutsHint">
+         <property name="wordWrap"><bool>true</bool></property>
+         <property name="textFormat"><enum>Qt::RichText</enum></property>
+         <property name="text"><string>&lt;small&gt;Customize shortcuts and scan for conflicts with KWin, Stacklet, or any other app using the &lt;b&gt;Virtual Desktop Screen Router&lt;/b&gt; GUI manager (from your app menu / KRunner), or manually in &lt;i&gt;System Settings → Keyboard → Shortcuts → KWin&lt;/i&gt; (search for &quot;Screen Router&quot;).&lt;/small&gt;</string></property>
+        </widget>
+       </item>
+       <item>
+        <spacer name="spacerShortcuts">
+         <property name="orientation"><enum>Qt::Vertical</enum></property>
+         <property name="sizeType"><enum>QSizePolicy::Expanding</enum></property>
+         <property name="sizeHint" stdset="0"><size><width>20</width><height>0</height></size></property>
+        </spacer>
+       </item>
+      </layout>
+     </widget>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="applyNote">
+     <property name="wordWrap"><bool>true</bool></property>
+     <property name="textFormat"><enum>Qt::RichText</enum></property>
+     <property name="text"><string>&lt;small&gt;Changes take effect when you click &lt;b&gt;Apply&lt;/b&gt;. Note: enabling &lt;i&gt;Switch desktops independently for each screen&lt;/i&gt; or changing global shortcuts requires logging out and back in to restart KWin.&lt;/small&gt;</string></property>
+    </widget>
+   </item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
