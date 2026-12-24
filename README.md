@@ -133,6 +133,22 @@ If you installed through **System Settings → KWin Scripts**, open the Manager 
 
 ---
 
+## Historical Background
+
+This project exists thanks to one of the longest-awaited features in KDE history: **"Switch desktops independently for each screen"** (per-screen / per-output virtual desktops), which landed in **KDE Plasma 6.7** on Wayland after **nearly 21 years**.
+
+- **[KDE Bug #107302](https://bugs.kde.org/show_bug.cgi?id=107302)** — originally filed in June 2005 (during the KDE 3.3 era) and blocked for two decades by X11/EWMH limitations that forced every monitor to switch virtual desktops together.
+- Implemented for Wayland and merged for **Plasma 6.7**, finally letting each monitor display and switch its own virtual desktop independently.
+- **Further reading:**
+  - **[XDA Developers — Fedora KDE finally lets my monitors use different virtual desktops](https://www.xda-developers.com/fedora-kde-finally-lets-my-monitors-use-different-virtual-desktops-and-it-makes-my-second-screen-more-useful/)**
+  - **[KDE Blogs — *This Week in Plasma* (April 18, 2026): *"Per-Screen Virtual Desktops and Wayland Session Restore"*](https://blogs.kde.org/2026/04/18/this-week-in-plasma-per-screen-virtual-desktops-and-wayland-session-restore/)**
+  - **[Phoronix — KDE Plasma 6.7 resolves the 21-year-old multi-monitor virtual desktop request](https://www.phoronix.com/news/KDE-Per-Screen-Virt-Desktops)**
+  - **[It's FOSS — Per-screen virtual desktops in KDE Plasma](https://itsfoss.com/news/kde-plasma-per-screen-virtual-desktops/)** & **[TechPowerUp — Optional per-display virtual desktop support](https://www.techpowerup.com/348269/kde-update-adds-optional-per-display-virtual-desktop-support)**
+
+**Virtual Desktop Screen Router** builds on top of that single checkbox — pinning specific virtual desktops to specific physical monitors so your keyboard shortcuts always know which screen to switch.
+
+---
+
 ## Inspiration & Related Projects
 
 This project is inspired by and designed to complement these fantastic window managers and KWin scripts:
