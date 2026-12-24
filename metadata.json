@@ -1,0 +1,20 @@
+{
+    "KPackageStructure": "KWin/Script",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Kaiwalya R Joshi"
+            }
+        ],
+        "Category": "Virtual Desktops",
+        "Description": "Routes virtual desktops 1-9 across monitors sorted left-to-right (e.g. Screen 1: 1/4/7, Screen 2: 2/5/8, Screen 3: 3/6/9) with per-screen switching and native tile cleanup on cross-monitor moves.",
+        "Icon": "preferences-desktop-virtual",
+        "Id": "kde-virtual-desktop-screen-router",
+        "License": "MIT",
+        "Name": "Virtual Desktop Screen Router",
+        "Version": "1.0.0",
+        "Website": "https://github.com/kaiwalyajoshi/kde-virtual-desktop-screen-router"
+    },
+    "X-Plasma-API": "javascript",
+    "X-Plasma-MainScript": "code/main.js"
+}
