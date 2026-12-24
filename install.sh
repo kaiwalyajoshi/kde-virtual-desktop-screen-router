@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_ID="kde-virtual-desktop-screen-router"
+PLASMOID_ID="io.github.kaiwalyajoshi.screenrouterpager"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/${SCRIPT_ID}"
 BACKUPS_DIR="${STATE_DIR}/backups"
@@ -190,6 +191,19 @@ EOF
     echo "Added app menu / KRunner launcher: 'Virtual Desktop Screen Router'"
 }
 
+install_plasmoid() {
+    local plasmoid_dir="${SCRIPT_DIR}/plasmoid"
+    [[ -d "$plasmoid_dir" ]] || return 0
+    if kpackagetool6 --type=Plasma/Applet --show "$PLASMOID_ID" >/dev/null 2>&1; then
+        echo "Upgrading existing Plasma widget: $PLASMOID_ID"
+        kpackagetool6 --type=Plasma/Applet --upgrade "$plasmoid_dir"
+    else
+        echo "Installing Plasma widget: $PLASMOID_ID"
+        kpackagetool6 --type=Plasma/Applet --install "$plasmoid_dir"
+    fi
+    echo "To add it to a panel: Right-click panel -> Add or Manage Widgets -> 'Screen Router Pager'."
+}
+
 bind_numpad_shortcuts() {
     command -v gdbus >/dev/null 2>&1 || return 0
     command -v python3 >/dev/null 2>&1 || return 0
@@ -233,6 +247,7 @@ create_snapshot_if_needed
 unbind_shortcuts
 enable_per_output_desktops
 install_package
+install_plasmoid
 install_desktop_launcher
 reconfigure_kwin
 bind_numpad_shortcuts

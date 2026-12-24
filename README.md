@@ -62,8 +62,23 @@ You can override any individual desktop-to-monitor assignment in the Manager GUI
   - `./install.sh` enables this automatically and backs up your previous value.
   - The Manager GUI keeps a live synced checkbox at the top of the window and automatically disables the script if this option is turned off.
   - At runtime, if KWin reports it is disabled, the script blocks switching/moving and displays a warning popup instead of switching all monitors together.
-- **Recommended:** Add a **Pager** widget to a panel on each monitor so you can see at a glance which virtual desktop each screen is currently displaying.
+- **Recommended:** Add the included **Screen Router Pager** widget (or KDE's built-in **Pager**) to a panel so you can see at a glance which virtual desktop each screen is currently displaying.
 - **System `python3` with `PySide6`** (preinstalled on Fedora KDE and most Plasma 6 distributions) to run the optional Manager GUI.
+
+---
+
+## Included Pager Widget (`Screen Router Pager`)
+
+This repo also includes a lightweight Plasma 6 panel widget (`plasmoid/`) built natively on `TaskManager.VirtualDesktopInfo` (`currentDesktopByScreenName` / `currentDesktopForScreenChanged` — zero polling, zero C++).
+
+![Screen Router Pager showing the active virtual desktop number for each monitor](docs/screenshots/pager.png)
+
+- Displays **one rounded box per connected monitor** sorted left-to-right (e.g., **three boxes** on a 3-monitor setup).
+- Shows the **active virtual desktop number** (`1`, `2`, `3`, …) inside each box and highlights the box belonging to the screen that panel sits on.
+- Hovering shows a tooltip listing every monitor's name and active desktop.
+- Installed automatically by `./install.sh` (or install `dist/screen-router-pager-<version>.plasmoid` manually with `kpackagetool6 --type=Plasma/Applet -i dist/screen-router-pager-1.0.0.plasmoid`).
+
+To add it to a panel: **Right-click panel → Add or Manage Widgets → search for `Screen Router Pager` → drag it onto your panel**.
 
 ---
 

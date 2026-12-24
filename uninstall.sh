@@ -2,6 +2,7 @@
 set -euo pipefail
 
 SCRIPT_ID="kde-virtual-desktop-screen-router"
+PLASMOID_ID="io.github.kaiwalyajoshi.screenrouterpager"
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/${SCRIPT_ID}"
 BACKUPS_DIR="${STATE_DIR}/backups"
 LATEST_LINK="${BACKUPS_DIR}/latest"
@@ -270,7 +271,15 @@ if [[ "$MODE" == "uninstall" ]]; then
     SNAP_DIR="$(resolve_snapshot_dir)"
 fi
 
+remove_plasmoid() {
+    if kpackagetool6 --type=Plasma/Applet --show "$PLASMOID_ID" >/dev/null 2>&1; then
+        echo "Removing Plasma widget: $PLASMOID_ID"
+        kpackagetool6 --type=Plasma/Applet --remove "$PLASMOID_ID"
+    fi
+}
+
 remove_package
+remove_plasmoid
 remove_desktop_launcher
 remove_script_shortcuts
 if [[ "$MODE" == "uninstall" ]]; then

@@ -19,8 +19,12 @@ assert meta["KPlugin"]["Id"] == "kde-virtual-desktop-screen-router"
 assert meta["X-KDE-ConfigModule"] == "kwin/effects/configs/kcm_kwin4_genericscripted"
 ET.parse("contents/config/main.xml")
 ET.parse("contents/ui/config.ui")
+
+pmeta = json.load(open("plasmoid/metadata.json"))
+assert pmeta["KPackageStructure"] == "Plasma/Applet"
+assert pmeta["KPlugin"]["Id"] == "io.github.kaiwalyajoshi.screenrouterpager"
 '
-echo "  PASS: metadata.json, main.xml, and config.ui validated"
+echo "  PASS: metadata.json, plasmoid/metadata.json, main.xml, and config.ui validated"
 
 ./install.sh --help >/dev/null
 ./uninstall.sh --help >/dev/null
@@ -45,3 +49,11 @@ if echo "$CONTENTS" | grep -qE "__pycache__|\.pyc$|^tests/"; then
     exit 1
 fi
 echo "  PASS: package archive contents verified ($PKG)"
+
+PVER="$(/usr/bin/python3 -c 'import json; print(json.load(open("plasmoid/metadata.json"))["KPlugin"]["Version"])')"
+PPKG="dist/screen-router-pager-${PVER}.plasmoid"
+test -f "$PPKG"
+PCONTENTS="$(unzip -Z1 "$PPKG")"
+echo "$PCONTENTS" | grep -qx "metadata.json"
+echo "$PCONTENTS" | grep -qx "contents/ui/main.qml"
+echo "  PASS: plasmoid archive contents verified ($PPKG)"

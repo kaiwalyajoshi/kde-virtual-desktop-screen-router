@@ -1,0 +1,22 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Kaiwalya R Joshi"
+            }
+        ],
+        "Category": "Windows and Tasks",
+        "Description": "Compact per-screen virtual desktop indicator showing one box per monitor (left-to-right) with the active desktop number inside each box.",
+        "Icon": "preferences-desktop-virtual",
+        "Id": "io.github.kaiwalyajoshi.screenrouterpager",
+        "License": "MIT",
+        "Name": "Screen Router Pager",
+        "Version": "1.0.0",
+        "Website": "https://github.com/kaiwalyajoshi/kde-virtual-desktop-screen-router"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-Provides": [
+        "org.kde.plasma.virtualdesktops"
+    ]
+}
