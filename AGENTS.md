@@ -8,7 +8,11 @@ Key capabilities:
 - **Native KWin settings (`contents/config/main.xml`, `contents/ui/config.ui`):** quick configuration inside System Settings → KWin Scripts.
 - **Interactive Manager GUI (`contents/screen-router-gui`):** PySide6 companion app for viewing monitor arrangement, creating/removing/assigning virtual desktops, customizing shortcuts with conflict checking across `~/.config/kglobalshortcutsrc`, syncing `PerOutputVirtualDesktops`, and managing timestamped backups/restores.
 - **Safe install/uninstall (`install.sh`, `uninstall.sh`):** creates timestamped snapshot backups under `~/.local/state/kde-virtual-desktop-screen-router/backups/` (restoring `latest` or a chosen snapshot on uninstall), handles conflicting built-in KWin shortcuts, and enables/restores `PerOutputVirtualDesktops`.
-- **Distribution (`package.sh`):** builds a clean `.kwinscript` archive under `dist/` for KDE Store / System Settings GUI installs.
+- **Distribution (`package.sh`):** builds clean `.kwinscript` and `.plasmoid` archives under `dist/` for KDE Store / System Settings GUI installs and GitHub Releases.
+
+## Documentation
+- Keep **`README.md`** strictly end-user friendly — update it whenever user-facing features, workflows, shortcuts, screenshots, or install/uninstall steps change, without adding internal API names, config keys, or implementation details.
+- Keep **`docs/development.md`** up to date with any technical changes (architecture, KWin/D-Bus APIs, config schema, parser quirks, snapshot format, testing, packaging, or release CI).
 
 ## Testing
 - **Always run `./tests/run.sh` after any major change** (or any edit to `contents/code/main.js`, `contents/screen-router-gui`, `contents/config/main.xml`, `contents/ui/config.ui`, `metadata.json`, `install.sh`, `uninstall.sh`, or `package.sh`).
